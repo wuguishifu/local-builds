@@ -110,6 +110,9 @@ ccache_end() {
     return 0
   fi
   local stats hits misses total
+  group "Compiler cache stats"
+  ccache --show-stats || true
+  endgroup
   stats=$(ccache --print-stats 2>/dev/null || true)
   hits=$(printf '%s\n' "$stats" | awk -F'\t' '$1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { n += $2 } END { print n + 0 }')
   misses=$(printf '%s\n' "$stats" | awk -F'\t' '$1 == "cache_miss" { n += $2 } END { print n + 0 }')
@@ -133,9 +136,6 @@ ccache_end() {
       log "The compiler cache had nearly all of this build, so it isn't saved again."
     fi
   fi
-  group "Compiler cache stats"
-  ccache --show-stats || true
-  endgroup
 }
 
 pod_caches_end() {
