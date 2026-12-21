@@ -74,6 +74,16 @@ jobs:
             [ "$UPDATE_GROUP_ID" = group-1 ] || { echo "::error::wrong update group"; exit 1; }
           fi
 
+      # The stub's build compiles one file through ccache when the action turned it on. Counted as
+      # hits plus misses, since a re-run of the job finds what its first attempt cached.
+      - name: Check compiler cache
+        if: env.EXPECT == 'build'
+        run: |
+          STATS=$(CCACHE_DIR="$HOME/.local-build/ccache" ccache --print-stats)
+          COMPILES=$(printf '%s\n' "$STATS" | awk -F'\t' '$1 ~ /^(direct_cache_hit|preprocessed_cache_hit|cache_miss)$/ { n += $2 } END { print n + 0 }')
+          [ "$COMPILES" = 1 ] || { echo "::error::expected one compile through ccache, got $COMPILES"; exit 1; }
+          echo "One compile went through ccache"
+
   release-update:
     name: Release (update)
     needs: release-build
@@ -118,3 +128,13 @@ jobs:
           else
             [ "$UPDATE_GROUP_ID" = group-1 ] || { echo "::error::wrong update group"; exit 1; }
           fi
+
+      # The stub's build compiles one file through ccache when the action turned it on. Counted as
+      # hits plus misses, since a re-run of the job finds what its first attempt cached.
+      - name: Check compiler cache
+        if: env.EXPECT == 'build'
+        run: |
+          STATS=$(CCACHE_DIR="$HOME/.local-build/ccache" ccache --print-stats)
+          COMPILES=$(printf '%s\n' "$STATS" | awk -F'\t' '$1 ~ /^(direct_cache_hit|preprocessed_cache_hit|cache_miss)$/ { n += $2 } END { print n + 0 }')
+          [ "$COMPILES" = 1 ] || { echo "::error::expected one compile through ccache, got $COMPILES"; exit 1; }
+          echo "One compile went through ccache"

@@ -57,11 +57,16 @@ inputs:
   eas-cli-version:
     description: The eas-cli version or npm dist-tag to run. Default latest.
     default: ''
+  cache:
+    description: >-
+      false to build without the compiler cache (ccache) and the CocoaPods caches, for a build that
+      shares nothing with earlier ones. Default true.
+    default: ''
 
 outputs:
   result:
     description: build or update, whichever this run made.
-    value: ${{ steps.ship.outputs.result }}
+    value: ${{ steps.decide.outputs.result }}
   fingerprint:
     description: The app's native fingerprint for the platform. Empty in update mode.
     value: ${{ steps.plan.outputs.fingerprint }}
@@ -86,8 +91,8 @@ outputs:
 runs:
   using: composite
   steps:
-    # Settings, eas-cli and the fingerprint. Writes them to a file for the ship step.
-    - id: plan
+    # Settings, Xcode and which eas-cli. Writes them to a file each later step reads and adds to.
+    - id: setup
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -103,26 +108,80 @@ runs:
         INPUT_XCODE_VERSION: ${{ inputs.xcode-version }}
         INPUT_ENGINE: ${{ inputs.engine }}
         INPUT_EAS_CLI_VERSION: ${{ inputs.eas-cli-version }}
+        INPUT_CACHE: ${{ inputs.cache }}
+      run: '"$GITHUB_ACTION_PATH/scripts/main.sh" setup'
+
+    # The caches below are only for GitHub's hosted runners, which start every job with an empty
+    # disk; on any other runner the script leaves their keys empty, and what they'd hold is already
+    # on disk. See scripts/lib/cache.sh.
+    - name: Restore eas-cli
+      if: steps.setup.outputs.eas-cli-key != ''
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.setup.outputs.eas-cli-key }}
+        path: ${{ steps.setup.outputs.eas-cli-path }}
+
+    # eas-cli, unless the cache had it, and the fingerprint.
+    - id: plan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EXPO_TOKEN: ${{ inputs.expo-token }}
+        LOCAL_BUILD_STATE: ${{ steps.setup.outputs.state }}
       run: '"$GITHUB_ACTION_PATH/scripts/main.sh" plan'
+
+    - name: Save eas-cli
+      if: steps.plan.outputs.eas-cli-installed == 'true'
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.setup.outputs.eas-cli-key }}
+        path: ${{ steps.setup.outputs.eas-cli-path }}
 
     # A record of each build that shipped is what auto mode decides on (see scripts/lib/fingerprint.sh).
     # GitHub's hosted runners start every job with an empty disk, so the cache carries a record from
     # the job that wrote it to later ones. On a runner that keeps its disk, the record is already
     # there and this finds the same file.
     - name: Restore fingerprint record
-      if: steps.plan.outputs.mode == 'auto'
+      if: steps.setup.outputs.mode == 'auto'
       uses: actions/cache/restore@v4
       with:
         key: ${{ steps.plan.outputs.record-key }}
         path: ${{ steps.plan.outputs.record-path }}
 
-    # Decides between a build and an update, and makes it.
+    # Build or update. A build gets the compiler and pod caches ready, which are only restored for a
+    # build.
+    - id: decide
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EXPO_TOKEN: ${{ inputs.expo-token }}
+        LOCAL_BUILD_STATE: ${{ steps.setup.outputs.state }}
+      run: '"$GITHUB_ACTION_PATH/scripts/main.sh" decide'
+
+    - name: Restore compiler cache
+      if: steps.decide.outputs.ccache-key != ''
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.decide.outputs.ccache-key }}
+        restore-keys: ${{ steps.decide.outputs.ccache-restore-keys }}
+        path: ${{ steps.decide.outputs.ccache-path }}
+
+    - name: Restore pod caches
+      id: restore-pods
+      if: steps.decide.outputs.pods-key != ''
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.decide.outputs.pods-key }}
+        restore-keys: ${{ steps.decide.outputs.pods-restore-keys }}
+        path: ${{ steps.decide.outputs.pods-path }}
+
     - id: ship
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         EXPO_TOKEN: ${{ inputs.expo-token }}
-        LOCAL_BUILD_STATE: ${{ steps.plan.outputs.state }}
+        LOCAL_BUILD_STATE: ${{ steps.setup.outputs.state }}
+        LOCAL_BUILD_PODS_RESTORED: ${{ steps.restore-pods.outputs.cache-matched-key }}
       run: '"$GITHUB_ACTION_PATH/scripts/main.sh" ship'
 
     - name: Save fingerprint record
@@ -131,3 +190,19 @@ runs:
       with:
         key: ${{ steps.plan.outputs.record-key }}
         path: ${{ steps.plan.outputs.record-path }}
+
+    # Saved once the binary is built, even if submitting or uploading it then failed, since the
+    # build itself was fine.
+    - name: Save compiler cache
+      if: ${{ !cancelled() && steps.ship.outputs.ccache-save == 'true' }}
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.decide.outputs.ccache-key }}
+        path: ${{ steps.decide.outputs.ccache-path }}
+
+    - name: Save pod caches
+      if: ${{ !cancelled() && steps.ship.outputs.pods-save-key != '' }}
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.ship.outputs.pods-save-key }}
+        path: ${{ steps.decide.outputs.pods-path }}

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Works out the run's settings: an input wins, then the app's config file, then the default.
 
-CONFIG_KEYS="platform profile mode submit upload channel xcode-version engine eas-cli-version"
+CONFIG_KEYS="platform profile mode submit upload channel xcode-version engine eas-cli-version cache"
 
 config_check() {
   if [ ! -f "$CONFIG_PATH" ]; then
@@ -64,6 +64,7 @@ resolve_settings() {
   setting XCODE_VERSION "${INPUT_XCODE_VERSION:-}" xcode-version ''
   setting ENGINE "${INPUT_ENGINE:-}" engine eas
   setting EAS_CLI_VERSION "${INPUT_EAS_CLI_VERSION:-}" eas-cli-version latest
+  setting CACHE "${INPUT_CACHE:-}" cache true
   # shellcheck disable=SC2034 # read by eas.sh
   UPDATE_MESSAGE=${INPUT_UPDATE_MESSAGE:-}
 
@@ -74,11 +75,12 @@ resolve_settings() {
   one_of submit "$SUBMIT" true false
   one_of upload "$UPLOAD" true false
   one_of engine "$ENGINE" eas fastlane
+  one_of cache "$CACHE" true false
 
   [ -n "${EXPO_TOKEN:-}" ] || die "expo-token is empty. Is the secret set for this repository?"
   [ -f eas.json ] || die "There's no eas.json in $PWD. working-directory should be the app's root."
 
-  log "platform=$PLATFORM profile=$PROFILE mode=$MODE submit=$SUBMIT upload=$UPLOAD engine=$ENGINE eas-cli=$EAS_CLI_VERSION"
+  log "platform=$PLATFORM profile=$PROFILE mode=$MODE submit=$SUBMIT upload=$UPLOAD engine=$ENGINE eas-cli=$EAS_CLI_VERSION cache=$CACHE"
   if [ -f "$CONFIG_PATH" ]; then
     log "(with settings from $CONFIG_PATH)"
   fi

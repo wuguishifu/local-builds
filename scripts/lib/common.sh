@@ -5,9 +5,10 @@
 # when nothing newer is first on the runner's PATH: no associative arrays, no ${var,,}, no mapfile,
 # and no "${array[@]}" of an empty array under set -u.
 
-# Where state that outlives a job lives: the build lock, fingerprint records and cached eas-cli
-# installs. Every runner on a machine has to agree on it for the lock to work, so when they run as
-# different users, set it in each runner's .env file.
+# Where state that outlives a job lives: the build lock, fingerprint records, cached eas-cli
+# installs, the compiler cache and the directory builds happen in. Every runner on a machine has to
+# agree on it for the lock to work, so when they run as different users, set it in each runner's
+# .env file.
 LOCAL_BUILD_HOME=${LOCAL_BUILD_HOME:-$HOME/.local-build}
 
 # Workflow commands (::group:: and the rest) are read from stdout, so logs go there. Functions that
@@ -33,10 +34,27 @@ notice() {
   printf '::notice::%s\n' "$*"
 }
 
+warn() {
+  printf '::warning::%s\n' "$*"
+}
+
 # Values are single lines, so the plain key=value form is enough.
 set_output() {
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"
+  fi
+}
+
+# set_output_lines NAME LINE...: an output with a line per argument, such as a cache's paths.
+set_output_lines() {
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    local name=$1 delimiter="LOCAL_BUILD_${RANDOM}${RANDOM}"
+    shift
+    {
+      printf '%s<<%s\n' "$name" "$delimiter"
+      printf '%s\n' "$@"
+      printf '%s\n' "$delimiter"
+    } >>"$GITHUB_OUTPUT"
   fi
 }
 
