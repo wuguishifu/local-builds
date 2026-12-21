@@ -67,16 +67,7 @@ jobs:
       contents: write
       # a stable release's notes list the PRs merged since the last one
       pull-requests: read
-    env:
-      STABLE: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
-      # Consumers pin to the moving vN tag, so a release from a branch would ship unmerged code.
-      - name: Check branch
-        if: github.ref != 'refs/heads/main'
-        run: |
-          echo "::error::releases are made from main, not $GITHUB_REF_NAME"
-          exit 1
-
       # The version bump reads tags from the remote, so one commit is enough.
       - name: Checkout
         uses: actions/checkout@v4
@@ -84,12 +75,13 @@ jobs:
           fetch-depth: 1
 
       # Counts only exact vX.Y.Z tags, prereleases included, so the vN tags don't throw it off.
-      # Merges always release a patch; a manual run bumps by the amount it was given.
-      - name: Bump version
+      # Merges always release a patch; a manual run bumps by the amount it was given, and has to run
+      # on main, since consumers pin to the vN tag it moves.
+      - name: Plan release
         id: version
-        uses: wuguishifu/version-bump-workflow@v1
+        uses: wuguishifu/version-bump-workflow/plan-release@v1
         with:
-          bump-type: ${{ github.event_name == 'workflow_dispatch' && inputs.bump-type || 'patch' }}
+          bump-type: ${{ inputs.bump-type }}
           tag-prefix: v
           # The first release is a bump on top of 0.0.0.
           initial-version: 0.0.0
@@ -97,44 +89,13 @@ jobs:
       # Notes are GitHub's generated list of merged PRs. A stable release's list starts from the last
       # stable release rather than the last prerelease, so it covers everything since then. (Before
       # the first stable release there's no such tag, so it starts from the last prerelease.)
+      #
+      # A stable release then moves the vN tag, last, so a run that fails before it leaves vN where
+      # it was. Creating the release already made vX.Y.Z, so running this again releases the next
+      # version.
       - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # A stable release is what "latest" on GitHub points at; prereleases never are.
-          FLAGS=(--prerelease --latest=false)
-          if [ "$STABLE" = true ]; then
-            FLAGS=(--latest)
-
-            # Exact vX.Y.Z tags only, as the version bump counts them.
-            PREVIOUS=$(
-              gh release list --exclude-pre-releases --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' |
-                sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' |
-                sort -t. -k1,1nr -k2,2nr -k3,3nr |
-                head -1
-            )
-            echo "Previous stable release: ${PREVIOUS:+v$PREVIOUS}"
-            if [ -n "$PREVIOUS" ]; then
-              FLAGS+=(--notes-start-tag "v$PREVIOUS")
-            fi
-          fi
-
-          gh release create "$TAG" \
-            --target "$GITHUB_SHA" \
-            --title "$TAG" \
-            --generate-notes \
-            "${FLAGS[@]}"
-
-      # Last, so a run that fails before it leaves vN where it was. Creating the release above already
-      # made vX.Y.Z, so running this again releases the next version.
-      - name: Move major tag
-        if: env.STABLE == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          MAJOR_TAG="v${VERSION%%.*}"
-          git tag -f "$MAJOR_TAG" "$GITHUB_SHA"
-          git push -f origin "refs/tags/$MAJOR_TAG"
-          echo "Moved $MAJOR_TAG to $GITHUB_SHA"
+        uses: wuguishifu/version-bump-workflow/create-release@v1
+        with:
+          tag: ${{ steps.version.outputs.tag }}
+          stable: ${{ steps.version.outputs.stable }}
+          move-major-tag: true
