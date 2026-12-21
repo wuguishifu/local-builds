@@ -168,10 +168,11 @@ self-hosted runner keeps them on its disk instead.
   hundred C++ and Objective-C++ files in every build, and those only change when the libraries are
   upgraded. The action installs ccache with Homebrew if the runner doesn't have it, and sets
   `USE_CCACHE=1`, which Expo's Podfile passes to React Native's ccache support, so apps need no
-  change. Builds always run in the same directory, `$LOCAL_BUILD_HOME/work/eas-build`
-  (`~/.local-build/work/eas-build` unless set), so that compile commands match from one build to
-  the next. Swift files aren't cached; ccache only handles C-family compiles. The job summary
-  reports how many compiles came from the cache.
+  change. It also sets `CCACHE_BINARY`, which React Native's compiler wrapper reads from its
+  environment, where Xcode doesn't put it. Builds always run in the same directory,
+  `$LOCAL_BUILD_HOME/work/eas-build` (`~/.local-build/work/eas-build` unless set), so that compile
+  commands match from one build to the next. Swift files aren't cached; ccache only handles
+  C-family compiles. The job summary reports how many compiles came from the cache.
 - **CocoaPods' and React Native's download caches** (`~/Library/Caches/CocoaPods` and
   `~/Library/Caches/ReactNative`), saved under the build's `Podfile.lock`. With them, pod install
   doesn't download and unpack React Native's prebuilt pods again.

@@ -30,9 +30,11 @@ case "$1" in
 
     # What a real build leaves for the caches: a compile through ccache when the action turned it on,
     # a Podfile.lock in the copy of the repository, and something in React Native's download cache.
+    # It compiles the way React Native's ccache-clang.sh does, which only finds ccache through
+    # CCACHE_BINARY in its environment and runs plain clang without it.
     if [ "${USE_CCACHE:-}" = 1 ]; then
       echo "int stub(void) { return ${GITHUB_RUN_ID:-0}; }" >"$dir/stub.c"
-      ccache clang -c "$dir/stub.c" -o "$dir/stub.o"
+      ${CCACHE_BINARY:-} clang -c "$dir/stub.c" -o "$dir/stub.o"
     fi
     if [ -n "${EAS_LOCAL_BUILD_WORKINGDIR:-}" ]; then
       lock="$EAS_LOCAL_BUILD_WORKINGDIR/build/$(git rev-parse --show-prefix)ios/Podfile.lock"
