@@ -91,6 +91,11 @@ ccache_begin() {
     return 0
   fi
   export USE_CCACHE=1
+  # React Native's wrapper runs `$CCACHE_BINARY clang`. Pod install sets CCACHE_BINARY as a build
+  # setting, but Xcode doesn't pass build settings to the compiler's environment, so without this
+  # the wrapper runs plain clang.
+  CCACHE_BINARY=$(command -v ccache)
+  export CCACHE_BINARY
   export CCACHE_DIR="$CCACHE_STORE"
   # The compiler only changes with Xcode, and its build version is the same on every runner, unlike
   # clang's mtime, which is what ccache checks by default.
@@ -105,10 +110,17 @@ ccache_end() {
     return 0
   fi
   local stats hits misses total
+  group "Compiler cache stats"
+  ccache --show-stats || true
+  endgroup
   stats=$(ccache --print-stats 2>/dev/null || true)
   hits=$(printf '%s\n' "$stats" | awk -F'\t' '$1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { n += $2 } END { print n + 0 }')
   misses=$(printf '%s\n' "$stats" | awk -F'\t' '$1 == "cache_miss" { n += $2 } END { print n + 0 }')
   total=$((hits + misses))
+  if [ "$total" -eq 0 ]; then
+    warn "No compiles went through the compiler cache. Does the app's Podfile call react_native_post_install with ccache_enabled?"
+    return 0
+  fi
   CCACHE_SUMMARY="$hits of $total compiles came from the compiler cache"
   log "$CCACHE_SUMMARY."
 
@@ -124,9 +136,6 @@ ccache_end() {
       log "The compiler cache had nearly all of this build, so it isn't saved again."
     fi
   fi
-  group "Compiler cache stats"
-  ccache --show-stats || true
-  endgroup
 }
 
 pod_caches_end() {
