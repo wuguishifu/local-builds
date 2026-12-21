@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for `expo config`, which is all the action asks expo for.
+echo '{"extra":{"eas":{"projectId":"local-builds-test"}}}'

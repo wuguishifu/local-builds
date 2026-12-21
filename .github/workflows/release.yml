@@ -1,0 +1,140 @@
+name: Release
+
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+  && format('Release ({0})', inputs.bump-type)
+  || format('Prerelease: {0}', github.event.head_commit.message) }}
+
+# Two tracks share this workflow. Every merge to main that changes the action releases a patch
+# version, marked as a prerelease. Running it by hand releases a stable version, bumped by the amount
+# chosen, with notes listing the PRs merged since the last stable release, and moves the vN major tag
+# that consumers pin to it.
+#
+# Either way it's an exact vX.Y.Z tag, which anyone can pin. Only stable releases move vN, so
+# `@v1` only ever gets what was released on purpose.
+on:
+  push:
+    branches:
+      - main
+    # What a consumer of the action gets, and this.
+    paths:
+      - 'action.yml'
+      - 'scripts/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      bump-type:
+        description: How far to bump from the latest release
+        required: true
+        type: choice
+        default: minor
+        options:
+          - major
+          - minor
+          - patch
+
+permissions:
+  contents: read
+
+# Manual runs share the group too: two runs computing versions at once would pick the same one.
+# GitHub keeps only the newest run waiting in a group, so a merge that lands while a manual run is
+# waiting replaces it; start a stable release when nothing else is releasing.
+concurrency:
+  group: release
+  # Never cancel halfway through releasing; queue the next run instead.
+  cancel-in-progress: false
+
+jobs:
+  # Put "skip-release" in the PR title or merge commit message to skip this merge's prerelease, or
+  # "no-deploy" to skip it along with every other deploy workflow. The next one includes these
+  # changes anyway. Manual runs ignore both.
+  ci:
+    name: CI
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || (!contains(github.event.head_commit.message, 'skip-release')
+      && !contains(github.event.head_commit.message, 'no-deploy')) }}
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # write: creating the release creates the vX.Y.Z tag the version bump counts from, and a stable
+      # release force-pushes the vN tag
+      contents: write
+      # a stable release's notes list the PRs merged since the last one
+      pull-requests: read
+    env:
+      STABLE: ${{ github.event_name == 'workflow_dispatch' }}
+    steps:
+      # Consumers pin to the moving vN tag, so a release from a branch would ship unmerged code.
+      - name: Check branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::releases are made from main, not $GITHUB_REF_NAME"
+          exit 1
+
+      # The version bump reads tags from the remote, so one commit is enough.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # Counts only exact vX.Y.Z tags, prereleases included, so the vN tags don't throw it off.
+      # Merges always release a patch; a manual run bumps by the amount it was given.
+      - name: Bump version
+        id: version
+        uses: wuguishifu/version-bump-workflow@v1
+        with:
+          bump-type: ${{ github.event_name == 'workflow_dispatch' && inputs.bump-type || 'patch' }}
+          tag-prefix: v
+          # The first release is a bump on top of 0.0.0.
+          initial-version: 0.0.0
+
+      # Notes are GitHub's generated list of merged PRs. A stable release's list starts from the last
+      # stable release rather than the last prerelease, so it covers everything since then. (Before
+      # the first stable release there's no such tag, so it starts from the last prerelease.)
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # A stable release is what "latest" on GitHub points at; prereleases never are.
+          FLAGS=(--prerelease --latest=false)
+          if [ "$STABLE" = true ]; then
+            FLAGS=(--latest)
+
+            # Exact vX.Y.Z tags only, as the version bump counts them.
+            PREVIOUS=$(
+              gh release list --exclude-pre-releases --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' |
+                sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' |
+                sort -t. -k1,1nr -k2,2nr -k3,3nr |
+                head -1
+            )
+            echo "Previous stable release: ${PREVIOUS:+v$PREVIOUS}"
+            if [ -n "$PREVIOUS" ]; then
+              FLAGS+=(--notes-start-tag "v$PREVIOUS")
+            fi
+          fi
+
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            "${FLAGS[@]}"
+
+      # Last, so a run that fails before it leaves vN where it was. Creating the release above already
+      # made vX.Y.Z, so running this again releases the next version.
+      - name: Move major tag
+        if: env.STABLE == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          MAJOR_TAG="v${VERSION%%.*}"
+          git tag -f "$MAJOR_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$MAJOR_TAG"
+          echo "Moved $MAJOR_TAG to $GITHUB_SHA"

@@ -1,0 +1,133 @@
+name: Local Expo build
+description: >-
+  Builds an Expo app on the runner instead of on EAS's machines, then submits it to TestFlight, or
+  publishes an over-the-air update when a build with the same native fingerprint already shipped.
+author: wuguishifu
+
+# Every setting but expo-token defaults to empty here so that the script can tell "not given" apart
+# from a value, and fill it from the app's config file before falling back to its own default. The
+# defaults in the descriptions are the script's.
+inputs:
+  expo-token:
+    description: An Expo access token, for eas-cli.
+    required: true
+  working-directory:
+    description: The app's root, where its app config and eas.json are.
+    default: .
+  config:
+    description: >-
+      A JSON file of settings for this app, relative to working-directory, so a matrix over several
+      apps can call this the same way for each. Inputs given here win over it. It's fine for it not
+      to exist.
+    default: local-build.json
+  platform:
+    description: ios. (Android isn't supported yet.) Default ios.
+    default: ''
+  profile:
+    description: The eas.json build profile. Default production.
+    default: ''
+  mode:
+    description: >-
+      build: always make a new binary. update: always publish an OTA update. auto: publish an update
+      when a build of this profile with the same native fingerprint has shipped, and build otherwise.
+      Default build.
+    default: ''
+  submit:
+    description: true to submit a new build with eas submit (TestFlight, for iOS). Default false.
+    default: ''
+  upload:
+    description: >-
+      true to upload a new build to EAS with eas upload, for an install link to an internal
+      distribution build. Default false.
+    default: ''
+  channel:
+    description: The channel updates go out on. Default the build profile's channel in eas.json.
+    default: ''
+  update-message:
+    description: The update's message. Default the subject of the checked-out commit.
+    default: ''
+  xcode-version:
+    description: >-
+      The Xcode to build with, as a version (27.2, for /Applications/Xcode_27.2.app) or a path to an
+      Xcode app. Default the runner's selected Xcode.
+    default: ''
+  engine:
+    description: What makes the binary. eas (eas build --local) is the only one so far. Default eas.
+    default: ''
+  eas-cli-version:
+    description: The eas-cli version or npm dist-tag to run. Default latest.
+    default: ''
+
+outputs:
+  result:
+    description: build or update, whichever this run made.
+    value: ${{ steps.ship.outputs.result }}
+  fingerprint:
+    description: The app's native fingerprint for the platform. Empty in update mode.
+    value: ${{ steps.plan.outputs.fingerprint }}
+  artifact-path:
+    description: >-
+      The built .ipa, in the runner's temp directory, so it's gone after the job. Empty for an
+      update.
+    value: ${{ steps.ship.outputs.artifact-path }}
+  app-version:
+    description: The build's version (CFBundleShortVersionString). Empty for an update.
+    value: ${{ steps.ship.outputs.app-version }}
+  build-number:
+    description: The build's build number (CFBundleVersion). Empty for an update.
+    value: ${{ steps.ship.outputs.build-number }}
+  build-url:
+    description: The install link from eas upload, when upload is true.
+    value: ${{ steps.ship.outputs.build-url }}
+  update-group-id:
+    description: The published update group's ID. Empty for a build.
+    value: ${{ steps.ship.outputs.update-group-id }}
+
+runs:
+  using: composite
+  steps:
+    # Settings, eas-cli and the fingerprint. Writes them to a file for the ship step.
+    - id: plan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EXPO_TOKEN: ${{ inputs.expo-token }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_PLATFORM: ${{ inputs.platform }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_SUBMIT: ${{ inputs.submit }}
+        INPUT_UPLOAD: ${{ inputs.upload }}
+        INPUT_CHANNEL: ${{ inputs.channel }}
+        INPUT_UPDATE_MESSAGE: ${{ inputs.update-message }}
+        INPUT_XCODE_VERSION: ${{ inputs.xcode-version }}
+        INPUT_ENGINE: ${{ inputs.engine }}
+        INPUT_EAS_CLI_VERSION: ${{ inputs.eas-cli-version }}
+      run: '"$GITHUB_ACTION_PATH/scripts/main.sh" plan'
+
+    # A record of each build that shipped is what auto mode decides on (see scripts/lib/fingerprint.sh).
+    # GitHub's hosted runners start every job with an empty disk, so the cache carries a record from
+    # the job that wrote it to later ones. On a runner that keeps its disk, the record is already
+    # there and this finds the same file.
+    - name: Restore fingerprint record
+      if: steps.plan.outputs.mode == 'auto'
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.plan.outputs.record-key }}
+        path: ${{ steps.plan.outputs.record-path }}
+
+    # Decides between a build and an update, and makes it.
+    - id: ship
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EXPO_TOKEN: ${{ inputs.expo-token }}
+        LOCAL_BUILD_STATE: ${{ steps.plan.outputs.state }}
+      run: '"$GITHUB_ACTION_PATH/scripts/main.sh" ship'
+
+    - name: Save fingerprint record
+      if: steps.ship.outputs.recorded == 'true'
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.plan.outputs.record-key }}
+        path: ${{ steps.plan.outputs.record-path }}

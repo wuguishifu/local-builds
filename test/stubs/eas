@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Stands in for eas-cli in CI, answering the commands the action runs the way eas-cli would, without
+# an Expo account. Each workflow run gets a fingerprint of its own, so a run never finds the record a
+# previous run cached, and re-running one job of a run still finds the record its first job saved.
+set -euo pipefail
+echo "[eas stub] $*" >&2
+
+last_arg() {
+  local arg
+  for arg in "$@"; do :; done
+  printf '%s' "$arg"
+}
+
+case "$1" in
+  fingerprint:generate)
+    echo "{\"hash\":\"test-${GITHUB_RUN_ID:-0}\",\"sources\":[]}"
+    ;;
+  build:list)
+    echo '[]'
+    ;;
+  build)
+    # A minimal .ipa: just the Info.plist the action reads the version from.
+    out=$(last_arg "$@")
+    dir=$(mktemp -d)
+    mkdir -p "$dir/Payload/Test.app"
+    plutil -create xml1 "$dir/Payload/Test.app/Info.plist"
+    plutil -insert CFBundleShortVersionString -string 1.0.0 "$dir/Payload/Test.app/Info.plist"
+    plutil -insert CFBundleVersion -string 7 "$dir/Payload/Test.app/Info.plist"
+    (cd "$dir" && zip -qr "$out" Payload)
+    ;;
+  submit) ;;
+  update)
+    echo '[{"id":"update-1","group":"group-1","platform":"ios"}]'
+    ;;
+  *)
+    echo "the stub doesn't know $1" >&2
+    exit 1
+    ;;
+esac

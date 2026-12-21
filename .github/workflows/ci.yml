@@ -1,0 +1,120 @@
+name: CI
+
+# Merges to main that change the action run this through release.yml, before it releases them.
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # shellcheck comes with the runner image.
+      - name: Shellcheck
+        run: shellcheck --external-sources scripts/main.sh scripts/lib/*.sh scripts/engines/*.sh runner/*.sh test/stubs/*
+
+      - name: Actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color
+
+  # Runs the action on GitHub's macOS runners with eas and expo stubbed out, twice: the first job
+  # builds, submits and records the fingerprint, and the second, on a fresh machine, has to find that
+  # record through the cache and publish an update instead. The two jobs differ only in what they
+  # expect.
+  release-build:
+    name: Release (build)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      EXPECT: build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The action runs the eas-cli it installed under ~/.local-build/tools, and only installs one
+      # when it isn't there, so putting the stub there stands it in for that version.
+      - name: Stub eas and expo
+        run: |
+          EAS_DIR="$HOME/.local-build/tools/eas-cli-28.5.0/node_modules/.bin"
+          mkdir -p "$EAS_DIR" test/app/node_modules/.bin
+          cp test/stubs/eas "$EAS_DIR/eas"
+          cp test/stubs/expo test/app/node_modules/.bin/expo
+
+      - name: Run action
+        id: release
+        uses: ./
+        with:
+          expo-token: not-a-real-token
+          working-directory: test/app
+          eas-cli-version: 28.5.0
+
+      - name: Check outputs
+        env:
+          RESULT: ${{ steps.release.outputs.result }}
+          FINGERPRINT: ${{ steps.release.outputs.fingerprint }}
+          APP_VERSION: ${{ steps.release.outputs.app-version }}
+          BUILD_NUMBER: ${{ steps.release.outputs.build-number }}
+          UPDATE_GROUP_ID: ${{ steps.release.outputs.update-group-id }}
+        run: |
+          echo "result=$RESULT fingerprint=$FINGERPRINT version=$APP_VERSION ($BUILD_NUMBER) update=$UPDATE_GROUP_ID"
+          [ "$RESULT" = "$EXPECT" ] || { echo "::error::expected a $EXPECT, got: $RESULT"; exit 1; }
+          [ "$FINGERPRINT" = "test-$GITHUB_RUN_ID" ] || { echo "::error::wrong fingerprint"; exit 1; }
+          if [ "$EXPECT" = build ]; then
+            [ "$APP_VERSION/$BUILD_NUMBER" = 1.0.0/7 ] || { echo "::error::wrong version"; exit 1; }
+          else
+            [ "$UPDATE_GROUP_ID" = group-1 ] || { echo "::error::wrong update group"; exit 1; }
+          fi
+
+  release-update:
+    name: Release (update)
+    needs: release-build
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      EXPECT: update
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The action runs the eas-cli it installed under ~/.local-build/tools, and only installs one
+      # when it isn't there, so putting the stub there stands it in for that version.
+      - name: Stub eas and expo
+        run: |
+          EAS_DIR="$HOME/.local-build/tools/eas-cli-28.5.0/node_modules/.bin"
+          mkdir -p "$EAS_DIR" test/app/node_modules/.bin
+          cp test/stubs/eas "$EAS_DIR/eas"
+          cp test/stubs/expo test/app/node_modules/.bin/expo
+
+      - name: Run action
+        id: release
+        uses: ./
+        with:
+          expo-token: not-a-real-token
+          working-directory: test/app
+          eas-cli-version: 28.5.0
+
+      - name: Check outputs
+        env:
+          RESULT: ${{ steps.release.outputs.result }}
+          FINGERPRINT: ${{ steps.release.outputs.fingerprint }}
+          APP_VERSION: ${{ steps.release.outputs.app-version }}
+          BUILD_NUMBER: ${{ steps.release.outputs.build-number }}
+          UPDATE_GROUP_ID: ${{ steps.release.outputs.update-group-id }}
+        run: |
+          echo "result=$RESULT fingerprint=$FINGERPRINT version=$APP_VERSION ($BUILD_NUMBER) update=$UPDATE_GROUP_ID"
+          [ "$RESULT" = "$EXPECT" ] || { echo "::error::expected a $EXPECT, got: $RESULT"; exit 1; }
+          [ "$FINGERPRINT" = "test-$GITHUB_RUN_ID" ] || { echo "::error::wrong fingerprint"; exit 1; }
+          if [ "$EXPECT" = build ]; then
+            [ "$APP_VERSION/$BUILD_NUMBER" = 1.0.0/7 ] || { echo "::error::wrong version"; exit 1; }
+          else
+            [ "$UPDATE_GROUP_ID" = group-1 ] || { echo "::error::wrong update group"; exit 1; }
+          fi

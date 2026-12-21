@@ -1,0 +1,222 @@
+# local-builds
+
+A composite GitHub Action that releases an Expo app from the GitHub Actions runner it's on, rather
+than through EAS Build or EAS Workflows, so a release costs no EAS build credits or workflow minutes.
+It can:
+
+- **build**: make a binary with `eas build --local`, then submit it to TestFlight (`eas submit`) or
+  upload it for an install link (`eas upload`)
+- **update**: publish an OTA update with `eas update`
+- **auto**: publish an update when a build with the app's current native fingerprint has already
+  shipped, and build otherwise. This replaces the `fingerprint` → `get-build` → `build` | `update`
+  jobs of an EAS workflow.
+
+EAS Submit, EAS Update and remote credentials and build numbers still come from EAS. Only the build
+runs on the runner.
+
+It's iOS only for now. It's meant for **GitHub's hosted macOS runners**, which cost nothing for a
+public repository and come with Xcode, CocoaPods and fastlane already installed. It also runs on a
+self-hosted Mac (see [Later: a self-hosted Mac](#later-a-self-hosted-mac)).
+
+## Usage
+
+The job runs on macOS, checks the repository out and installs its packages, the same as before the
+old `eas workflow:run` step. Then:
+
+```yaml
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # ...set up Node and pnpm, and install packages
+      - uses: wuguishifu/local-builds@v1
+        with:
+          expo-token: ${{ secrets.EXPO_TOKEN }}
+          working-directory: apps/mobile
+          profile: production
+          mode: build
+          submit: true
+```
+
+| Input | Default | |
+| --- | --- | --- |
+| `expo-token` | (required) | Expo access token |
+| `working-directory` | `.` | The app's root, where `eas.json` is |
+| `config` | `local-build.json` | Settings file in `working-directory`, if it exists |
+| `platform` | `ios` | Only `ios` so far |
+| `profile` | `production` | The `eas.json` build profile |
+| `mode` | `build` | `build`, `update` or `auto` |
+| `submit` | `false` | Submit a new build with `eas submit` |
+| `upload` | `false` | Upload a new build with `eas upload` for an install link |
+| `channel` | profile's `channel` | Where updates go |
+| `update-message` | commit subject | The update's message |
+| `xcode-version` | the runner's | Xcode to build with: `27.2` or a path to an Xcode app |
+| `engine` | `eas` | What makes the binary (`fastlane` is a stub for later) |
+| `eas-cli-version` | `latest` | eas-cli version or dist-tag |
+
+Outputs: `result` (`build` or `update`), `fingerprint`, `artifact-path`, `app-version`,
+`build-number`, `build-url` and `update-group-id`. Each run also writes a job summary.
+
+### Settings per app
+
+Every input but `expo-token`, `working-directory`, `config` and `update-message` can also go in a
+`local-build.json` in the app's root. An input given to the action wins over the file. A monorepo's
+matrix can then call the action the same way for every app, and each app keeps its own release
+settings next to its code, the way its `.eas/workflows/build.yml` used to:
+
+```json
+{ "profile": "production", "mode": "auto", "submit": true }
+```
+
+### universe
+
+`build-mobile-apps.yml`'s `build` job, with a `local-build.json` in each app:
+
+- `projects/memories/mobile/local-build.json`: `{ "profile": "production", "mode": "auto", "submit": true }`
+- `projects/sapphire/mobile/local-build.json`: `{ "profile": "production-internal", "mode": "auto", "upload": true }`
+
+```yaml
+build:
+  name: Release ${{ matrix.app.project }}
+  needs: plan
+  if: needs.plan.outputs.apps != '[]'
+  runs-on: xcode-27
+  timeout-minutes: 90
+  strategy:
+    fail-fast: false
+    matrix:
+      app: ${{ fromJson(needs.plan.outputs.apps) }}
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+    - uses: ./.github/actions/setup-packages
+    # Builds get this from eas-build-post-install, but an update's bundle is made here.
+    - run: NX_DAEMON=false pnpm nx build convex-contracts
+    - id: release
+      uses: wuguishifu/local-builds@v1
+      with:
+        expo-token: ${{ secrets.EXPO_TOKEN }}
+        working-directory: ${{ matrix.app.root }}
+    # The notify_* jobs of the EAS workflows become steps like this one, reading the outputs
+    # (steps.release.outputs.result, .app-version, .build-number, .build-url).
+    - if: failure()
+      run: curl ... # with SAPPHIRE_WEB_API_TOKEN as a GitHub secret now
+```
+
+Now the job waits for the release, so a failed release fails the run. `nx-set-shas` then keeps the
+last good run as the base, and the next merge releases the app again. With EAS, a failure only
+reached you through the notification.
+
+### local-photos-album
+
+In `release-mobile.yml`, the job moves to `runs-on: xcode-27`, and the `Setup EAS` and
+`Run EAS workflow` steps become:
+
+```yaml
+- uses: wuguishifu/local-builds@v1
+  with:
+    expo-token: ${{ secrets.EXPO_TOKEN }}
+    working-directory: apps/mobile
+    submit: true
+```
+
+Writing the version into `app.json` without committing it still works: local builds pack the
+working tree, uncommitted changes included, the same way `eas workflow:run` uploads it.
+
+## GitHub's macOS runners
+
+- **Which image.** `xcode-27` is macOS 27 with every Xcode 27 release, so it matches what you build
+  with locally. `macos-latest` is macOS 26 with Xcode 26. Each image keeps one Xcode as its default,
+  and that default moves as the image is updated. Set `xcode-version` to stay on one.
+- **Cost.** Standard runners are free for public repositories. A private repository pays for macOS
+  minutes at 10× the Linux rate, which would cost more than EAS.
+- **Speed.** A standard arm64 runner has 3 cores and 7 GB of memory, and every job starts from an
+  empty disk. Expect 20–40 minutes for a build. Updates take a few minutes, since they don't touch
+  Xcode. The `-xlarge` labels are faster, but they're paid even for public repositories.
+- **Concurrency.** A free account runs up to 5 macOS jobs at once, so a matrix over a few apps builds
+  them in parallel.
+
+## How auto decides
+
+`eas build --local` never shows up in EAS's build list, so EAS can't say whether a local build with
+this fingerprint exists. The action keeps its own record instead. Once a build has been built, and
+submitted or uploaded if asked to, it writes a small file for its fingerprint and saves it to the
+repository's Actions cache under `local-build-fingerprint-<EAS project ID>-<platform>-<profile>-<fingerprint>`.
+Auto mode restores that record first. It publishes an update when the record exists, *or* when EAS
+has a finished cloud build of the profile with the fingerprint, so builds made on EAS before the
+switch still count.
+
+GitHub evicts caches that nothing has read for 7 days, and evicts the least recently used ones when a
+repository's caches pass 10 GB. Every update reads the record, so an app you keep shipping keeps it.
+If a record is evicted, the cost is one build you didn't need. You never get an update for a runtime
+nobody has. If that happens too often, the records could move somewhere that doesn't expire, such as
+refs in the app's repository, at the cost of the job needing `contents: write`.
+
+## Differences from building on EAS
+
+- **The toolchain is the runner's.** `image`, `node`, `pnpm` and the rest of a profile's environment
+  settings are ignored. The build uses the runner's Xcode, CocoaPods and fastlane (EAS drives Xcode
+  through `gym`), and the Node and pnpm the job set up.
+- **Each build starts clean.** EAS packs the repository into a fresh working directory, installs
+  packages, prebuilds and builds there, then deletes it. Packages install from the pnpm store that
+  the job's own install just filled, so that install is mostly links. Keeping CocoaPods and
+  DerivedData between builds is what the `fastlane` engine is for.
+- **Package hooks still run.** `eas-build-pre-install` and `eas-build-post-install` work the same way,
+  and so do sapphire's Go download and the Nx symlink.
+- **EAS environment variables** for the profile's `environment` are pulled as usual. Check on the first
+  build that any variable with *secret* visibility the build needs actually arrives: secret
+  variables aren't readable everywhere outside EAS's servers.
+
+## Later: a self-hosted Mac
+
+The action runs unchanged on a self-hosted Mac, such as a Mac mini. That's worth it for speed, or for
+a private repository. Its caches (pnpm store, CocoaPods, eas-cli) stay warm, and the fingerprint
+records are already on disk. What's different:
+
+- **A runner per repository.** A personal account can only register a runner with a single
+  repository. `runner/add-runner.sh <owner>/<repo>` sets one up as a LaunchAgent labelled
+  `self-hosted, macOS, ARM64, local-build`, and you run it once per repository. Builds take a lock
+  shared by every runner on the machine (`~/.local-build/build.lock`), so only one builds at a time.
+  Fingerprinting, submitting and updates don't take the lock.
+- **Setup.** Use a standard (non-admin) macOS user with automatic login, keep the Mac awake
+  (`sudo pmset -a sleep 0`), and install Xcode plus `brew install cocoapods fastlane jq`.
+  `runner/doctor.sh` checks all of this.
+- **Security.** Both repositories are public, and a pull request can edit a workflow to run on any
+  runner the repository has. Set **Settings → Actions → General → Require approval for all external
+  contributors**, give the runner's user nothing worth taking (no SSH keys, `gh` login or keychain),
+  and use an Expo robot token. GitHub's hosted runners don't have this problem, since each job gets a
+  fresh machine that's thrown away afterwards.
+
+## Versioning
+
+`.github/workflows/release.yml` releases on two tracks, once CI passes:
+
+- **Every merge to main** that changes `action.yml` or `scripts/` releases the next patch version as a
+  prerelease (`v1.2.3`). Pin one with `@v1.2.3` to try a change before it's stable. Put
+  `skip-release` or `no-deploy` in the merge commit message to skip it.
+- **Running the workflow by hand** (Actions → Release → Run workflow, or
+  `gh workflow run release.yml -f bump-type=minor`) releases a stable version, bumped by the amount
+  chosen from the latest release of either kind. Its notes list the PRs since the last stable
+  release, and it moves the major tag (`v1`) to it.
+
+Consumers pin the major tag (`@v1`), which only moves on stable releases. A change that breaks
+consumers, like a different engine default, is a `major` bump to `v2`, and each repository moves over
+when it's ready.
+
+Other repositories can only use the action if this repository is public, or, if it's private, if
+**Settings → Actions → General → Access** allows repositories owned by you.
+
+## Layout
+
+```
+action.yml                   plan → restore record → ship → save record
+scripts/main.sh              plan: settings, Xcode, eas-cli, fingerprint; ship: build or update
+scripts/lib/                 settings, Xcode, the lock, eas-cli, fingerprint records
+scripts/engines/eas.sh       engine_build with eas build --local
+scripts/engines/fastlane.sh  stub for a build that keeps caches between runs
+runner/                      setting up a self-hosted Mac
+test/                        the app and eas/expo stubs CI runs the action against
+```
