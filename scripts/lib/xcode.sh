@@ -23,5 +23,8 @@ select_xcode() {
     export DEVELOPER_DIR
   fi
   require_command xcodebuild "Install Xcode."
+  # Its build version (27C47, say) names the exact compiler, for the compiler cache.
+  # shellcheck disable=SC2034 # read by cache.sh
+  XCODE_BUILD=$(xcodebuild -version 2>/dev/null | awk '/^Build version/ { print $3 }')
   log "Xcode: $(xcodebuild -version 2>/dev/null | tr '\n' ' ')at ${DEVELOPER_DIR:-$(xcode-select -p)}"
 }

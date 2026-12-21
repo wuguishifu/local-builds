@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# The action's entry point, run from the app's root in two steps, with the fingerprint record's cache
-# restore between them (see action.yml):
+# The action's entry point, run from the app's root in four steps, with cache restores between them
+# (see action.yml):
 #
-#   main.sh plan  works out the settings, sets up eas-cli and fingerprints the app, and writes all
-#                 of that to a state file for ship
-#   main.sh ship  decides between a build and an update, makes it, and reports what it made
+#   main.sh setup   works out the settings, the Xcode and the eas-cli version, and writes them to a
+#                   state file the other steps read and add to
+#   main.sh plan    installs eas-cli unless the cache had it, and fingerprints the app
+#   main.sh decide  decides between a build and an update, and gets the build caches ready
+#   main.sh ship    makes the build or the update, and reports what it made
 set -euo pipefail
 
 SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -20,15 +22,20 @@ SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPTS_DIR/lib/eas.sh"
 # shellcheck source=scripts/lib/fingerprint.sh
 . "$SCRIPTS_DIR/lib/fingerprint.sh"
+# shellcheck source=scripts/lib/cache.sh
+. "$SCRIPTS_DIR/lib/cache.sh"
 
-# What plan hands to ship. The Expo token isn't among them: it comes to each step from the inputs,
-# so it's never written to disk.
-STATE_VARS="PLATFORM PROFILE MODE SUBMIT UPLOAD CHANNEL UPDATE_MESSAGE ENGINE DEVELOPER_DIR EAS_CLI_DIR
-  FINGERPRINT FINGERPRINT_RECORD JOB_TMP"
+# What each step hands to the next. The Expo token isn't among them: it comes to each step from the
+# inputs, so it's never written to disk.
+STATE_VARS="PLATFORM PROFILE MODE SUBMIT UPLOAD CHANNEL UPDATE_MESSAGE ENGINE CACHE DEVELOPER_DIR
+  XCODE_BUILD EAS_CLI_RESOLVED EAS_CLI_DIR FINGERPRINT FINGERPRINT_RECORD PROJECT_ID JOB_TMP RESULT
+  MATCHING_BUILD CCACHE_ON"
 
 FINGERPRINT=""
 FINGERPRINT_RECORD=""
 FINGERPRINT_RECORD_KEY=""
+PROJECT_ID=""
+RESULT=""
 ARTIFACT_PATH=""
 APP_VERSION=""
 BUILD_NUMBER=""
@@ -37,34 +44,82 @@ UPDATE_GROUP_ID=""
 EAS_WORKDIR=""
 MATCHING_BUILD=""
 
-plan() {
+write_state() {
+  local var
+  : >"$STATE_FILE"
+  for var in $STATE_VARS; do
+    printf '%s=%q\n' "$var" "${!var:-}" >>"$STATE_FILE"
+  done
+}
+
+load_state() {
+  STATE_FILE=${LOCAL_BUILD_STATE:-}
+  [ -f "$STATE_FILE" ] || die "The setup step's state file is missing. Did it fail?"
+  # shellcheck disable=SC1090 # written by write_state
+  . "$STATE_FILE"
+  if [ -n "$DEVELOPER_DIR" ]; then
+    export DEVELOPER_DIR
+  else
+    unset DEVELOPER_DIR
+  fi
+}
+
+setup() {
   resolve_settings
   select_xcode
-  eas_cli_setup
+  eas_cli_resolve
 
   # The runner empties its temp directory between jobs, so the build artifact is only kept until
   # then. A directory of its own, so calling this action more than once in a job doesn't mix them.
   local temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
   mkdir -p "$temp"
   JOB_TMP=$(mktemp -d "$temp/local-build.XXXXXX")
+  STATE_FILE="$JOB_TMP/state.sh"
+  write_state
+
+  set_output state "$STATE_FILE"
+  set_output mode "$MODE"
+  eas_cli_cache_outputs
+}
+
+plan() {
+  load_state
+  eas_cli_install
+  if [ "$EAS_CLI_INSTALLED" = true ] && [ "$HOSTED" = true ]; then
+    set_output eas-cli-installed true
+  fi
 
   # Build mode fingerprints too, so its builds are on record for later auto runs.
   if [ "$MODE" != update ]; then
     fingerprint_generate
     fingerprint_record_path
   fi
+  write_state
 
-  local state="$JOB_TMP/state.sh" var
-  : >"$state"
-  for var in $STATE_VARS; do
-    printf '%s=%q\n' "$var" "${!var:-}" >>"$state"
-  done
-
-  set_output state "$state"
-  set_output mode "$MODE"
   set_output fingerprint "$FINGERPRINT"
   set_output record-path "$FINGERPRINT_RECORD"
   set_output record-key "$FINGERPRINT_RECORD_KEY"
+}
+
+decide() {
+  load_state
+  RESULT=build
+  if [ "$MODE" = update ]; then
+    RESULT=update
+  elif [ "$MODE" = auto ]; then
+    if fingerprint_find_build; then
+      notice "A build with this fingerprint already shipped ($MATCHING_BUILD), so this is an update."
+      RESULT=update
+    else
+      notice "No build has this fingerprint yet, so this is a new build."
+    fi
+  fi
+  set_output result "$RESULT"
+
+  if [ "$RESULT" = build ]; then
+    build_cache_setup
+  fi
+  write_state
 }
 
 cleanup() {
@@ -92,9 +147,12 @@ ship_build() {
   ARTIFACT_PATH="$JOB_TMP/$PROFILE.ipa"
   group "Build ($ENGINE)"
   lock_acquire
+  ccache_begin
   engine_build
-  lock_release
   endgroup
+  ccache_end
+  pod_caches_end
+  lock_release
 
   [ -f "$ARTIFACT_PATH" ] || die "The build finished without making $ARTIFACT_PATH."
   read_ipa_info
@@ -119,6 +177,9 @@ ship_build() {
   summary ""
   summary "- Profile: \`$PROFILE\`"
   summary "- Fingerprint: \`$FINGERPRINT\`"
+  if [ -n "$CCACHE_SUMMARY" ]; then
+    summary "- $CCACHE_SUMMARY"
+  fi
   if [ "$SUBMIT" = true ]; then
     summary "- Submitted; it reaches TestFlight once App Store Connect has processed it."
   fi
@@ -140,41 +201,23 @@ ship_update() {
 }
 
 ship() {
-  [ -f "${LOCAL_BUILD_STATE:-}" ] || die "The plan step's state file is missing. Did it fail?"
-  # shellcheck disable=SC1090 # written by plan
-  . "$LOCAL_BUILD_STATE"
-  if [ -n "$DEVELOPER_DIR" ]; then
-    export DEVELOPER_DIR
-  else
-    unset DEVELOPER_DIR
-  fi
-
+  load_state
   trap cleanup EXIT
   # Cancelling a job interrupts it, and the EXIT trap only runs on the way out of a script that exits.
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  local result=build
-  if [ "$MODE" = update ]; then
-    result=update
-  elif [ "$MODE" = auto ]; then
-    if fingerprint_find_build; then
-      notice "A build with this fingerprint already shipped ($MATCHING_BUILD), so this is an update."
-      result=update
-    else
-      notice "No build has this fingerprint yet, so this is a new build."
-    fi
-  fi
-  set_output result "$result"
-
-  case "$result" in
+  case "$RESULT" in
     build) ship_build ;;
     update) ship_update ;;
+    *) die "The decide step didn't decide. Did it fail?" ;;
   esac
 }
 
 case "${1:-}" in
+  setup) setup ;;
   plan) plan ;;
+  decide) decide ;;
   ship) ship ;;
-  *) die "usage: $0 plan|ship" ;;
+  *) die "usage: $0 setup|plan|decide|ship" ;;
 esac

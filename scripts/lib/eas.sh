@@ -2,28 +2,38 @@
 # eas-cli, and the steps that go through it whatever engine makes the binary.
 
 # Installed once per version into LOCAL_BUILD_HOME, so a warm runner doesn't download it every run,
-# and so every command in a run uses the same version even if a new one is published midway.
-eas_cli_setup() {
+# and so every command in a run uses the same version even if a new one is published midway. The
+# version is worked out first, so that a hosted runner can restore its install from the cache
+# before eas_cli_install looks for it.
+eas_cli_resolve() {
   require_command npm "Set up Node before this action (actions/setup-node)."
   require_command jq "It ships with macOS 15 and later, or: brew install jq"
 
-  local version tools tmp
+  local version
   version=$(npm view "eas-cli@$EAS_CLI_VERSION" version --json | jq -r 'if type == "array" then last else . end')
   [ -n "$version" ] && [ "$version" != null ] || die "npm has no eas-cli matching $EAS_CLI_VERSION."
+  EAS_CLI_RESOLVED=$version
+  EAS_CLI_DIR="$LOCAL_BUILD_HOME/tools/eas-cli-$version"
+}
 
-  tools="$LOCAL_BUILD_HOME/tools"
-  EAS_CLI_DIR="$tools/eas-cli-$version"
+# Sets EAS_CLI_INSTALLED when it had to install it.
+# shellcheck disable=SC2034 # EAS_CLI_INSTALLED is read by main.sh
+eas_cli_install() {
+  local tools tmp
+  tools=$(dirname "$EAS_CLI_DIR")
+  EAS_CLI_INSTALLED=false
   if [ ! -x "$EAS_CLI_DIR/node_modules/.bin/eas" ]; then
-    log "Installing eas-cli $version"
+    log "Installing eas-cli $EAS_CLI_RESOLVED"
     mkdir -p "$tools"
     # Installed beside it and renamed into place, so a half-finished install is never used.
-    tmp=$(mktemp -d "$tools/.eas-cli-$version.XXXXXX")
-    npm install --prefix "$tmp" --no-audit --no-fund --loglevel=error "eas-cli@$version"
+    tmp=$(mktemp -d "$tools/.eas-cli-$EAS_CLI_RESOLVED.XXXXXX")
+    npm install --prefix "$tmp" --no-audit --no-fund --loglevel=error "eas-cli@$EAS_CLI_RESOLVED"
     if [ -e "$EAS_CLI_DIR" ]; then
       # Another job installed it in the meantime.
       rm -rf "$tmp"
     else
       mv "$tmp" "$EAS_CLI_DIR"
+      EAS_CLI_INSTALLED=true
     fi
   fi
 
@@ -31,7 +41,7 @@ eas_cli_setup() {
   touch "$EAS_CLI_DIR"
   find "$tools" -mindepth 1 -maxdepth 1 -name 'eas-cli-*' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
 
-  log "Using eas-cli $version"
+  log "Using eas-cli $EAS_CLI_RESOLVED"
 }
 
 eas_cli() {

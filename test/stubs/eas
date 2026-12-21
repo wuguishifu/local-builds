@@ -27,6 +27,20 @@ case "$1" in
     plutil -insert CFBundleShortVersionString -string 1.0.0 "$dir/Payload/Test.app/Info.plist"
     plutil -insert CFBundleVersion -string 7 "$dir/Payload/Test.app/Info.plist"
     (cd "$dir" && zip -qr "$out" Payload)
+
+    # What a real build leaves for the caches: a compile through ccache when the action turned it on,
+    # a Podfile.lock in the copy of the repository, and something in React Native's download cache.
+    if [ "${USE_CCACHE:-}" = 1 ]; then
+      echo "int stub(void) { return ${GITHUB_RUN_ID:-0}; }" >"$dir/stub.c"
+      ccache clang -c "$dir/stub.c" -o "$dir/stub.o"
+    fi
+    if [ -n "${EAS_LOCAL_BUILD_WORKINGDIR:-}" ]; then
+      lock="$EAS_LOCAL_BUILD_WORKINGDIR/build/$(git rev-parse --show-prefix)ios/Podfile.lock"
+      mkdir -p "$(dirname "$lock")"
+      echo "PODFILE CHECKSUM: stub" >"$lock"
+    fi
+    mkdir -p "$HOME/Library/Caches/ReactNative"
+    echo stub >"$HOME/Library/Caches/ReactNative/stub"
     ;;
   submit) ;;
   update)

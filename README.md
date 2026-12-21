@@ -55,6 +55,7 @@ jobs:
 | `xcode-version` | the runner's | Xcode to build with: `27.2` or a path to an Xcode app |
 | `engine` | `eas` | What makes the binary (`fastlane` is a stub for later) |
 | `eas-cli-version` | `latest` | eas-cli version or dist-tag |
+| `cache` | `true` | `false` to build without the compiler and pod caches (see [Caching](#caching)) |
 
 Outputs: `result` (`build` or `update`), `fingerprint`, `artifact-path`, `app-version`,
 `build-number`, `build-url` and `update-group-id`. Each run also writes a job summary.
@@ -155,15 +156,47 @@ If a record is evicted, the cost is one build you didn't need. You never get an 
 nobody has. If that happens too often, the records could move somewhere that doesn't expire, such as
 refs in the app's repository, at the cost of the job needing `contents: write`.
 
+## Caching
+
+On top of the fingerprint records, the action keeps three caches between runs. On GitHub's hosted
+runners it saves them to the repository's Actions cache and restores them in later jobs. A
+self-hosted runner keeps them on its disk instead.
+
+- **eas-cli**, per version, which saves about half a minute of `npm install`.
+- **A compiler cache ([ccache](https://ccache.dev)).** React Native's core and Expo's modules come
+  precompiled, but libraries like reanimated, screens, worklets and gesture-handler compile several
+  hundred C++ and Objective-C++ files in every build, and those only change when the libraries are
+  upgraded. The action installs ccache with Homebrew if the runner doesn't have it, and sets
+  `USE_CCACHE=1`, which Expo's Podfile passes to React Native's ccache support, so apps need no
+  change. Builds always run in the same directory, `$LOCAL_BUILD_HOME/work/eas-build`
+  (`~/.local-build/work/eas-build` unless set), so that compile commands match from one build to
+  the next. Swift files aren't cached; ccache only handles C-family compiles. The job summary
+  reports how many compiles came from the cache.
+- **CocoaPods' and React Native's download caches** (`~/Library/Caches/CocoaPods` and
+  `~/Library/Caches/ReactNative`), saved under the build's `Podfile.lock`. With them, pod install
+  doesn't download and unpack React Native's prebuilt pods again.
+
+The compiler cache is keyed by Xcode's build version, since a new compiler makes every entry miss.
+A build restores the newest cache for its app and profile, then for its app, then for any app, since
+apps mostly compile the same libraries. After a build, the action drops entries the build didn't use
+and saves a new cache only if more than 1 in 20 compiles missed, so upgrades don't leave a cache
+growing in place and an unchanged app doesn't save a copy every run. The pod caches are saved again
+only when `Podfile.lock` changes.
+
+Set `cache: false` to build without the compiler and pod caches. GitHub's cache rules apply here too:
+entries nothing has read for 7 days go first, then the least recently used once a repository passes
+10 GB. Either way, the cost is a slower build.
+
 ## Differences from building on EAS
 
 - **The toolchain is the runner's.** `image`, `node`, `pnpm` and the rest of a profile's environment
   settings are ignored. The build uses the runner's Xcode, CocoaPods and fastlane (EAS drives Xcode
   through `gym`), and the Node and pnpm the job set up.
-- **Each build starts clean.** EAS packs the repository into a fresh working directory, installs
-  packages, prebuilds and builds there, then deletes it. Packages install from the pnpm store that
-  the job's own install just filled, so that install is mostly links. Keeping CocoaPods and
-  DerivedData between builds is what the `fastlane` engine is for.
+- **Each build starts from a fresh copy.** EAS packs the repository into a working directory,
+  installs packages, prebuilds and builds there, then deletes it. Packages install from the pnpm
+  store that the job's own install just filled, so that install is mostly links. What carries over
+  is the compiler and pod caches (see [Caching](#caching)). DerivedData doesn't: a fresh copy has
+  new file times, so Xcode would rebuild most of it anyway.
 - **Package hooks still run.** `eas-build-pre-install` and `eas-build-post-install` work the same way,
   and so do sapphire's Go download and the Nx symlink.
 - **EAS environment variables** for the profile's `environment` are pulled as usual. Check on the first
@@ -173,8 +206,8 @@ refs in the app's repository, at the cost of the job needing `contents: write`.
 ## Later: a self-hosted Mac
 
 The action runs unchanged on a self-hosted Mac, such as a Mac mini. That's worth it for speed, or for
-a private repository. Its caches (pnpm store, CocoaPods, eas-cli) stay warm, and the fingerprint
-records are already on disk. What's different:
+a private repository. Its caches (pnpm store, CocoaPods, ccache, eas-cli) stay warm, and the
+fingerprint records are already on disk. What's different:
 
 - **A runner per repository.** A personal account can only register a runner with a single
   repository. `runner/add-runner.sh <owner>/<repo>` sets one up as a LaunchAgent labelled
@@ -212,9 +245,10 @@ Other repositories can only use the action if this repository is public, or, if 
 ## Layout
 
 ```
-action.yml                   plan → restore record → ship → save record
-scripts/main.sh              plan: settings, Xcode, eas-cli, fingerprint; ship: build or update
-scripts/lib/                 settings, Xcode, the lock, eas-cli, fingerprint records
+action.yml                   setup → plan → decide → ship, with cache restores and saves between
+scripts/main.sh              setup: settings, Xcode, eas-cli version; plan: eas-cli, fingerprint;
+                             decide: build or update; ship: make it
+scripts/lib/                 settings, Xcode, the lock, eas-cli, fingerprint records, caches
 scripts/engines/eas.sh       engine_build with eas build --local
 scripts/engines/fastlane.sh  stub for a build that keeps caches between runs
 runner/                      setting up a self-hosted Mac

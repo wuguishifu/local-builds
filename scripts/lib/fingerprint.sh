@@ -25,14 +25,13 @@ fingerprint_generate() {
 }
 
 # Records are kept per EAS project rather than per repository or path, so moving or renaming either
-# doesn't lose them. Sets FINGERPRINT_RECORD, and FINGERPRINT_RECORD_KEY for the cache.
+# doesn't lose them. Sets PROJECT_ID, FINGERPRINT_RECORD, and FINGERPRINT_RECORD_KEY for the cache.
 fingerprint_record_path() {
-  local project_id
-  project_id=$(npx --no-install expo config --type public --json | jq -r '.extra.eas.projectId // empty')
-  [ -n "$project_id" ] || die "The app config has no extra.eas.projectId. Run eas init in $PWD."
-  FINGERPRINT_RECORD="$LOCAL_BUILD_HOME/fingerprints/$project_id/$PLATFORM/$PROFILE/$FINGERPRINT.json"
+  PROJECT_ID=$(npx --no-install expo config --type public --json | jq -r '.extra.eas.projectId // empty')
+  [ -n "$PROJECT_ID" ] || die "The app config has no extra.eas.projectId. Run eas init in $PWD."
+  FINGERPRINT_RECORD="$LOCAL_BUILD_HOME/fingerprints/$PROJECT_ID/$PLATFORM/$PROFILE/$FINGERPRINT.json"
   # shellcheck disable=SC2034 # read by main.sh
-  FINGERPRINT_RECORD_KEY="local-build-fingerprint-$project_id-$PLATFORM-$PROFILE-$FINGERPRINT"
+  FINGERPRINT_RECORD_KEY="local-build-fingerprint-$PROJECT_ID-$PLATFORM-$PROFILE-$FINGERPRINT"
 }
 
 # Sets MATCHING_BUILD to what was found, and returns whether anything was.
