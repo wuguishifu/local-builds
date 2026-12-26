@@ -226,7 +226,8 @@ fingerprint records are already on disk. What's different:
 
 ## Versioning
 
-`.github/workflows/release.yml` releases on two tracks, once CI passes:
+`.github/workflows/release.yml` releases on two tracks. It doesn't run the checks,
+which `ci.yml` runs on each pull request, so merge once they've passed:
 
 - **Every merge to main** that changes `action.yml` or `scripts/` releases the next patch version as a
   prerelease (`v2.1.3`). Pin one with `@v2.1.3` to try a change before it's stable. Put

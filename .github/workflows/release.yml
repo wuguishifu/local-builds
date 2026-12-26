@@ -12,6 +12,8 @@ run-name: >-
 #
 # Either way it's an exact vX.Y.Z tag, which anyone can pin. Only stable releases move vN, so
 # `@v1` only ever gets what was released on purpose.
+#
+# The checks aren't run here: ci.yml runs them on the pull request.
 on:
   push:
     branches:
@@ -48,17 +50,12 @@ jobs:
   # Put "skip-release" in the PR title or merge commit message to skip this merge's prerelease, or
   # "no-deploy" to skip it along with every other deploy workflow. The next one includes these
   # changes anyway. Manual runs ignore both.
-  ci:
-    name: CI
+  release:
+    name: Release
     if: >-
       ${{ github.event_name == 'workflow_dispatch'
       || (!contains(github.event.head_commit.message, 'skip-release')
       && !contains(github.event.head_commit.message, 'no-deploy')) }}
-    uses: ./.github/workflows/ci.yml
-
-  release:
-    name: Release
-    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
