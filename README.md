@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # ...set up Node and pnpm, and install packages
-      - uses: wuguishifu/local-builds@v1
+      - uses: wuguishifu/local-builds@v2
         with:
           expo-token: ${{ secrets.EXPO_TOKEN }}
           working-directory: apps/mobile
@@ -97,7 +97,7 @@ build:
     # Builds get this from eas-build-post-install, but an update's bundle is made here.
     - run: NX_DAEMON=false pnpm nx build convex-contracts
     - id: release
-      uses: wuguishifu/local-builds@v1
+      uses: wuguishifu/local-builds@v2
       with:
         expo-token: ${{ secrets.EXPO_TOKEN }}
         working-directory: ${{ matrix.app.root }}
@@ -117,7 +117,7 @@ In `release-mobile.yml`, the job moves to `runs-on: xcode-27`, and the `Setup EA
 `Run EAS workflow` steps become:
 
 ```yaml
-- uses: wuguishifu/local-builds@v1
+- uses: wuguishifu/local-builds@v2
   with:
     expo-token: ${{ secrets.EXPO_TOKEN }}
     working-directory: apps/mobile
@@ -229,15 +229,15 @@ fingerprint records are already on disk. What's different:
 `.github/workflows/release.yml` releases on two tracks, once CI passes:
 
 - **Every merge to main** that changes `action.yml` or `scripts/` releases the next patch version as a
-  prerelease (`v1.2.3`). Pin one with `@v1.2.3` to try a change before it's stable. Put
+  prerelease (`v2.1.3`). Pin one with `@v2.1.3` to try a change before it's stable. Put
   `skip-release` or `no-deploy` in the merge commit message to skip it.
 - **Running the workflow by hand** (Actions → Release → Run workflow, or
   `gh workflow run release.yml -f bump-type=minor`) releases a stable version, bumped by the amount
   chosen from the latest release of either kind. Its notes list the PRs since the last stable
-  release, and it moves the major tag (`v1`) to it.
+  release, and it moves the major tag (`v2`) to it.
 
-Consumers pin the major tag (`@v1`), which only moves on stable releases. A change that breaks
-consumers, like a different engine default, is a `major` bump to `v2`, and each repository moves over
+Consumers pin the major tag (`@v2`), which only moves on stable releases. A change that breaks
+consumers, like a different engine default, is a `major` bump to `v3`, and each repository moves over
 when it's ready.
 
 Other repositories can only use the action if this repository is public, or, if it's private, if
