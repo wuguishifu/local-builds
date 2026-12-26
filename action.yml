@@ -30,7 +30,8 @@ inputs:
     description: >-
       build: always make a new binary. update: always publish an OTA update. auto: publish an update
       when a build of this profile with the same native fingerprint has shipped, and build otherwise.
-      Default build.
+      On a Linux runner, which can't build, auto publishes the update or gives the result
+      build-needed, for a macOS job to build. Default build.
     default: ''
   submit:
     description: true to submit a new build with eas submit (TestFlight, for iOS). Default false.
@@ -65,7 +66,9 @@ inputs:
 
 outputs:
   result:
-    description: build or update, whichever this run made.
+    description: >-
+      build or update, whichever this run made. build-needed when auto ran on Linux and the app
+      needs a new build, so this run made nothing.
     value: ${{ steps.decide.outputs.result }}
   fingerprint:
     description: The app's native fingerprint for the platform. Empty in update mode.
@@ -176,6 +179,7 @@ runs:
         path: ${{ steps.decide.outputs.pods-path }}
 
     - id: ship
+      if: steps.decide.outputs.result != 'build-needed'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:

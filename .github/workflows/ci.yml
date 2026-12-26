@@ -26,12 +26,47 @@ jobs:
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
           ./actionlint -color
 
-  # Runs the action on GitHub's macOS runners with eas and expo stubbed out, twice: the first job
-  # builds, submits and records the fingerprint, and the second, on a fresh machine, has to find that
-  # record through the cache and publish an update instead. The two jobs differ only in what they
-  # expect.
+  # Runs the action with eas and expo stubbed out, three times, each on a fresh machine: on Linux
+  # before there's a build, where it has to ask for one; on macOS, where it builds, submits and
+  # records the fingerprint; and on Linux again, where it has to find the record macOS cached and
+  # publish an update.
+  release-build-needed:
+    name: Release (build needed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The action runs the eas-cli it installed under ~/.local-build/tools, and only installs one
+      # when it isn't there, so putting the stub there stands it in for that version.
+      - name: Stub eas and expo
+        run: |
+          EAS_DIR="$HOME/.local-build/tools/eas-cli-28.5.0/node_modules/.bin"
+          mkdir -p "$EAS_DIR" test/app/node_modules/.bin
+          cp test/stubs/eas "$EAS_DIR/eas"
+          cp test/stubs/expo test/app/node_modules/.bin/expo
+
+      - name: Run action
+        id: release
+        uses: ./
+        with:
+          expo-token: not-a-real-token
+          working-directory: test/app
+          eas-cli-version: 28.5.0
+
+      - name: Check outputs
+        env:
+          RESULT: ${{ steps.release.outputs.result }}
+          UPDATE_GROUP_ID: ${{ steps.release.outputs.update-group-id }}
+        run: |
+          echo "result=$RESULT update=$UPDATE_GROUP_ID"
+          [ "$RESULT" = build-needed ] || { echo "::error::expected build-needed, got: $RESULT"; exit 1; }
+          [ -z "$UPDATE_GROUP_ID" ] || { echo "::error::it published an update"; exit 1; }
+
   release-build:
     name: Release (build)
+    needs: release-build-needed
     runs-on: macos-latest
     timeout-minutes: 10
     env:
@@ -87,7 +122,7 @@ jobs:
   release-update:
     name: Release (update)
     needs: release-build
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       EXPECT: update
@@ -128,13 +163,3 @@ jobs:
           else
             [ "$UPDATE_GROUP_ID" = group-1 ] || { echo "::error::wrong update group"; exit 1; }
           fi
-
-      # The stub's build compiles one file through ccache when the action turned it on. Counted as
-      # hits plus misses, since a re-run of the job finds what its first attempt cached.
-      - name: Check compiler cache
-        if: env.EXPECT == 'build'
-        run: |
-          STATS=$(CCACHE_DIR="$HOME/.local-build/ccache" ccache --print-stats)
-          COMPILES=$(printf '%s\n' "$STATS" | awk -F'\t' '$1 ~ /^(direct_cache_hit|preprocessed_cache_hit|cache_miss)$/ { n += $2 } END { print n + 0 }')
-          [ "$COMPILES" = 1 ] || { echo "::error::expected one compile through ccache, got $COMPILES"; exit 1; }
-          echo "One compile went through ccache"

@@ -3,8 +3,15 @@
 # /Applications/Xcode_<version>.app, and select one by default, which moves as images update. Setting
 # DEVELOPER_DIR changes it for this action's commands only, unlike xcode-select, which would change
 # it for the whole machine.
+#
+# An update doesn't touch Xcode, so on Linux there's none to pick, whatever xcode-version says.
 
 select_xcode() {
+  # shellcheck disable=SC2034 # read by cache.sh
+  XCODE_BUILD=""
+  if [ "$CAN_BUILD" != true ]; then
+    return 0
+  fi
   if [ -n "$XCODE_VERSION" ]; then
     local candidate app="" installed=""
     for candidate in "$XCODE_VERSION" "/Applications/Xcode_$XCODE_VERSION.app" "/Applications/Xcode-$XCODE_VERSION.app"; do

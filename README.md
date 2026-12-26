@@ -14,14 +14,14 @@ It can:
 EAS Submit, EAS Update and remote credentials and build numbers still come from EAS. Only the build
 runs on the runner.
 
-It's iOS only for now. It's meant for **GitHub's hosted macOS runners**, which cost nothing for a
-public repository and come with Xcode, CocoaPods and fastlane already installed. It also runs on a
-self-hosted Mac (see [Later: a self-hosted Mac](#later-a-self-hosted-mac)).
+It's iOS only for now. Builds are meant for **GitHub's hosted macOS runners**, which cost nothing for
+a public repository and come with Xcode, CocoaPods and fastlane already installed. Updates run on
+Linux too (see [Updates on Linux](#updates-on-linux)). It also runs on a self-hosted Mac (see [Later: a self-hosted Mac](#later-a-self-hosted-mac)).
 
 ## Usage
 
-The job runs on macOS, checks the repository out and installs its packages, the same as before the
-old `eas workflow:run` step. Then:
+A job that builds runs on macOS, checks the repository out and installs its packages, the same as
+before the old `eas workflow:run` step. Then:
 
 ```yaml
 jobs:
@@ -57,8 +57,45 @@ jobs:
 | `eas-cli-version` | `latest` | eas-cli version or dist-tag |
 | `cache` | `true` | `false` to build without the compiler and pod caches (see [Caching](#caching)) |
 
-Outputs: `result` (`build` or `update`), `fingerprint`, `artifact-path`, `app-version`,
+Outputs: `result` (`build`, `update` or `build-needed`), `fingerprint`, `artifact-path`, `app-version`,
 `build-number`, `build-url` and `update-group-id`. Each run also writes a job summary.
+
+### Updates on Linux
+
+Only a build needs macOS. On a Linux runner, auto mode publishes the update when it can. When the app
+needs a new build, it makes nothing and gives the result `build-needed`, so a macOS job only starts
+when there's something to build:
+
+```yaml
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.release.outputs.result }}
+    steps:
+      # ...check out, set up Node and pnpm, and install packages
+      - id: release
+        uses: wuguishifu/local-builds@v2
+        with:
+          expo-token: ${{ secrets.EXPO_TOKEN }}
+          working-directory: apps/mobile
+          mode: auto
+          submit: true
+
+  build:
+    needs: update
+    if: needs.update.outputs.result == 'build-needed'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps: # the same steps
+```
+
+This needs the app's fingerprint to be the same on both systems. It is unless `fingerprint.config.js`
+or a config plugin hashes something that only exists on one of them. `mode: build` fails on Linux, and
+`xcode-version` is ignored there.
+
+A matrix job only has one set of outputs for all of its apps, so to release several apps, put the two
+jobs in a reusable workflow and call that from the matrix.
 
 ### Settings per app
 
@@ -73,43 +110,15 @@ settings next to its code, the way its `.eas/workflows/build.yml` used to:
 
 ### universe
 
-`build-mobile-apps.yml`'s `build` job, with a `local-build.json` in each app:
+Each app has a `local-build.json`:
 
 - `projects/memories/mobile/local-build.json`: `{ "profile": "production", "mode": "auto", "submit": true }`
 - `projects/sapphire/mobile/local-build.json`: `{ "profile": "production-internal", "mode": "auto", "upload": true }`
 
-```yaml
-build:
-  name: Release ${{ matrix.app.project }}
-  needs: plan
-  if: needs.plan.outputs.apps != '[]'
-  runs-on: xcode-27
-  timeout-minutes: 90
-  strategy:
-    fail-fast: false
-    matrix:
-      app: ${{ fromJson(needs.plan.outputs.apps) }}
-  steps:
-    - uses: actions/checkout@v7
-      with:
-        fetch-depth: 1
-    - uses: ./.github/actions/setup-packages
-    # Builds get this from eas-build-post-install, but an update's bundle is made here.
-    - run: NX_DAEMON=false pnpm nx build convex-contracts
-    - id: release
-      uses: wuguishifu/local-builds@v2
-      with:
-        expo-token: ${{ secrets.EXPO_TOKEN }}
-        working-directory: ${{ matrix.app.root }}
-    # The notify_* jobs of the EAS workflows become steps like this one, reading the outputs
-    # (steps.release.outputs.result, .app-version, .build-number, .build-url).
-    - if: failure()
-      run: curl ... # with SAPPHIRE_WEB_API_TOKEN as a GitHub secret now
-```
-
-Now the job waits for the release, so a failed release fails the run. `nx-set-shas` then keeps the
-last good run as the base, and the next merge releases the app again. With EAS, a failure only
-reached you through the notification.
+`build-mobile-apps.yml` calls a reusable workflow, `release-mobile-app.yml`, for each affected app.
+It has the two jobs in [Updates on Linux](#updates-on-linux), then one that sends the notification.
+The jobs wait for the release, so a failed release fails the run. `nx-set-shas` then keeps the last
+good run as the base, and the next merge releases the app again.
 
 ### local-photos-album
 

@@ -7,6 +7,8 @@
 #   main.sh plan    installs eas-cli unless the cache had it, and fingerprints the app
 #   main.sh decide  decides between a build and an update, and gets the build caches ready
 #   main.sh ship    makes the build or the update, and reports what it made
+#
+# On Linux, which can't build, decide's third answer is build-needed, and nothing ships.
 set -euo pipefail
 
 SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,6 +36,7 @@ STATE_VARS="PLATFORM PROFILE MODE SUBMIT UPLOAD CHANNEL UPDATE_MESSAGE ENGINE CA
 FINGERPRINT=""
 FINGERPRINT_RECORD=""
 FINGERPRINT_RECORD_KEY=""
+FINGERPRINT_RECORD_CACHE_PATH=""
 PROJECT_ID=""
 RESULT=""
 ARTIFACT_PATH=""
@@ -97,7 +100,7 @@ plan() {
   write_state
 
   set_output fingerprint "$FINGERPRINT"
-  set_output record-path "$FINGERPRINT_RECORD"
+  set_output record-path "$FINGERPRINT_RECORD_CACHE_PATH"
   set_output record-key "$FINGERPRINT_RECORD_KEY"
 }
 
@@ -110,6 +113,9 @@ decide() {
     if fingerprint_find_build; then
       notice "A build with this fingerprint already shipped ($MATCHING_BUILD), so this is an update."
       RESULT=update
+    elif [ "$CAN_BUILD" != true ]; then
+      notice "No build has this fingerprint yet, and this runner can't make one, so it needs a macOS runner."
+      RESULT=build-needed
     else
       notice "No build has this fingerprint yet, so this is a new build."
     fi

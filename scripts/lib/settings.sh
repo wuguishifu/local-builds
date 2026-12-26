@@ -72,6 +72,9 @@ resolve_settings() {
   # engine, but the runner would need an Android SDK and the artifact handling would need .aab/.apk.
   one_of platform "$PLATFORM" ios
   one_of mode "$MODE" build update auto
+  if [ "$MODE" = build ] && [ "$CAN_BUILD" != true ]; then
+    die "mode is build, but iOS apps only build on macOS. Use a macOS runner, or auto or update here."
+  fi
   one_of submit "$SUBMIT" true false
   one_of upload "$UPLOAD" true false
   one_of engine "$ENGINE" eas fastlane
