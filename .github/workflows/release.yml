@@ -70,7 +70,7 @@ jobs:
     steps:
       # The version bump reads tags from the remote, so one commit is enough.
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 

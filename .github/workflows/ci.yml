@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # shellcheck comes with the runner image.
       - name: Shellcheck
@@ -38,7 +38,7 @@ jobs:
       EXPECT: build
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The action runs the eas-cli it installed under ~/.local-build/tools, and only installs one
       # when it isn't there, so putting the stub there stands it in for that version.
@@ -93,7 +93,7 @@ jobs:
       EXPECT: update
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The action runs the eas-cli it installed under ~/.local-build/tools, and only installs one
       # when it isn't there, so putting the stub there stands it in for that version.

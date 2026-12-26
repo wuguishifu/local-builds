@@ -29,7 +29,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # ...set up Node and pnpm, and install packages
       - uses: wuguishifu/local-builds@v1
         with:
@@ -90,7 +90,7 @@ build:
     matrix:
       app: ${{ fromJson(needs.plan.outputs.apps) }}
   steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 1
     - uses: ./.github/actions/setup-packages
