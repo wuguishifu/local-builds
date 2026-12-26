@@ -11,6 +11,13 @@
 # .env file.
 LOCAL_BUILD_HOME=${LOCAL_BUILD_HOME:-$HOME/.local-build}
 
+# iOS apps only build on macOS. A Linux runner can still fingerprint and publish updates.
+CAN_BUILD=false
+if [ "$(uname -s)" = Darwin ]; then
+  # shellcheck disable=SC2034 # read by the other scripts
+  CAN_BUILD=true
+fi
+
 # Workflow commands (::group:: and the rest) are read from stdout, so logs go there. Functions that
 # hand back a value set a global instead of printing it, so nothing they log ends up in the value.
 log() {

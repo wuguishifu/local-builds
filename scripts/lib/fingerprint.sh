@@ -25,13 +25,23 @@ fingerprint_generate() {
 }
 
 # Records are kept per EAS project rather than per repository or path, so moving or renaming either
-# doesn't lose them. Sets PROJECT_ID, FINGERPRINT_RECORD, and FINGERPRINT_RECORD_KEY for the cache.
+# doesn't lose them. Sets PROJECT_ID, FINGERPRINT_RECORD, and, for the cache, FINGERPRINT_RECORD_KEY
+# and FINGERPRINT_RECORD_CACHE_PATH.
+#
+# The cache gets the path with ~ for the home directory. GitHub only finds a cache under the exact
+# path it was saved with, and home is /Users/runner on macOS but /home/runner on Linux, so this is
+# what lets a Linux job find the record of a build made on macOS.
 fingerprint_record_path() {
   PROJECT_ID=$(npx --no-install expo config --type public --json | jq -r '.extra.eas.projectId // empty')
   [ -n "$PROJECT_ID" ] || die "The app config has no extra.eas.projectId. Run eas init in $PWD."
   FINGERPRINT_RECORD="$LOCAL_BUILD_HOME/fingerprints/$PROJECT_ID/$PLATFORM/$PROFILE/$FINGERPRINT.json"
   # shellcheck disable=SC2034 # read by main.sh
   FINGERPRINT_RECORD_KEY="local-build-fingerprint-$PROJECT_ID-$PLATFORM-$PROFILE-$FINGERPRINT"
+  FINGERPRINT_RECORD_CACHE_PATH=$FINGERPRINT_RECORD
+  if [ "${FINGERPRINT_RECORD#"$HOME"/}" != "$FINGERPRINT_RECORD" ]; then
+    # shellcheck disable=SC2034,SC2088 # read by main.sh; actions/cache expands the ~, not the shell
+    FINGERPRINT_RECORD_CACHE_PATH="~/${FINGERPRINT_RECORD#"$HOME"/}"
+  fi
 }
 
 # Sets MATCHING_BUILD to what was found, and returns whether anything was.
